@@ -58,4 +58,16 @@ impl BleHidManager {
             keyboard_report,
         }
     }
+
+    pub fn send_mouse_report(&self, report: [u8; 4]) {
+        let mut characteristic = self.mouse_report.lock();
+        characteristic.set_value(&report);
+        characteristic.notify();
+    }
+
+    pub fn send_keyboard_report(&self, report: [u8; 8]) {
+        let mut characteristic = self.keyboard_report.lock();
+        characteristic.set_value(&report);
+        characteristic.notify();
+    }
 }

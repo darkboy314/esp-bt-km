@@ -1,12 +1,107 @@
 use log::{error, info};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 use std::{thread, time::Duration};
 
+static LAST_INPUT_TYPE: AtomicU8 = AtomicU8::new(UsbHidDeviceType::Unknown as u8);
+
+#[repr(u8)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum UsbHidDeviceType {
+    Unknown = 0,
+    Keyboard = 1,
+    Mouse = 2,
+}
+
+impl UsbHidDeviceType {
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => UsbHidDeviceType::Keyboard,
+            2 => UsbHidDeviceType::Mouse,
+            _ => UsbHidDeviceType::Unknown,
+        }
+    }
+}
+
 // 定义传递给 Rust 蓝牙线程的数据枚举
 pub enum HidDeviceEvent {
-    Mouse([u8; 4]),
-    Keyboard([u8; 8]),
+    InputReport {
+        len: usize,
+        data: [u8; 64],
+        device_type: UsbHidDeviceType,
+    },
+}
+
+fn is_keyboard_report(data: &[u8]) -> bool {
+    let payload = if data.len() >= 9 && data[0] != 0 && data[1] <= 0x07 && data[2] == 0 {
+        &data[1..]
+    } else {
+        data
+    };
+
+    if payload.len() < 8 {
+        return false;
+    }
+
+    if payload[0] > 0x07 || payload[1] != 0 {
+        return false;
+    }
+
+    let mut valid_keycode_found = false;
+    for &b in payload.iter().skip(2).take(6) {
+        if b == 0 {
+            continue;
+        }
+        if !(0x04..=0x65).contains(&b) {
+            return false;
+        }
+        valid_keycode_found = true;
+    }
+
+    valid_keycode_found || payload[0] != 0
+}
+
+fn is_ambiguous_button_only(data: &[u8]) -> bool {
+    let payload = if data.len() >= 9 && data[0] != 0 && data[1] <= 0x07 && data[2] == 0 {
+        &data[1..]
+    } else {
+        data
+    };
+
+    payload.len() >= 4 && payload[0] <= 0x07 && payload.iter().skip(1).all(|&b| b == 0)
+}
+
+fn is_mouse_report(data: &[u8]) -> bool {
+    let payload = if data.len() >= 5 && data[0] != 0 && data[1] & 0xe0 == 0 {
+        &data[1..]
+    } else {
+        data
+    };
+
+    if payload.len() < 4 {
+        return false;
+    }
+
+    payload[0] & 0xe0 == 0
+}
+
+fn classify_hid_input_report(data: &[u8]) -> UsbHidDeviceType {
+    if is_keyboard_report(data) {
+        LAST_INPUT_TYPE.store(UsbHidDeviceType::Keyboard as u8, Ordering::Relaxed);
+        return UsbHidDeviceType::Keyboard;
+    }
+
+    if is_mouse_report(data) {
+        LAST_INPUT_TYPE.store(UsbHidDeviceType::Mouse as u8, Ordering::Relaxed);
+        return UsbHidDeviceType::Mouse;
+    }
+
+    if is_ambiguous_button_only(data) {
+        return UsbHidDeviceType::from_u8(LAST_INPUT_TYPE.load(Ordering::Relaxed));
+    }
+
+    UsbHidDeviceType::Unknown
 }
 
 pub fn start_hid_host_driver_task(tx: Sender<HidDeviceEvent>) {
@@ -62,22 +157,20 @@ unsafe extern "C" fn hid_host_interface_event_callback(
         {
             return;
         }
+        let device_type = classify_hid_input_report(&raw_data[..actual_length]);
+        info!(
+            "USB HID Get raw data len: {}, type: {:?}, data: {:?}",
+            actual_length,
+            device_type,
+            &raw_data[..actual_length]
+        );
 
-        match actual_length {
-            4 => {
-                let mut mouse_buf = [0u8; 4];
-                mouse_buf.copy_from_slice(&raw_data[..4]);
-                let _ = tx.send(HidDeviceEvent::Mouse(mouse_buf));
-            }
-            8 => {
-                let mut kb_buf = [0u8; 8];
-                kb_buf.copy_from_slice(&raw_data[..8]);
-                let _ = tx.send(HidDeviceEvent::Keyboard(kb_buf));
-            }
-            _ => {}
-        }
-    } else if event == esp_idf_sys::hid::hid_host_interface_event_t_HID_HOST_INTERFACE_EVENT_DISCONNECTED {
-        let _ = esp_idf_sys::hid::hid_host_device_close(hid_dev_handle);
+        // 直接把原始数据丢给主线程，让主线程根据数据特征去解析
+        let _ = tx.send(HidDeviceEvent::InputReport {
+            len: actual_length,
+            data: raw_data,
+            device_type,
+        });
     }
 }
 
