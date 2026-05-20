@@ -1,0 +1,24 @@
+   Compiling bt-km v0.1.0 (C:\bt-km)
+warning: function `usb_mouse_callback` is never used
+   --> src\main.rs:265:22
+    |
+265 | unsafe extern "C" fn usb_mouse_callback(
+    |                      ^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `usb_keyboard_callback` is never used
+   --> src\main.rs:286:22
+    |
+286 | unsafe extern "C" fn usb_keyboard_callback(
+    |                      ^^^^^^^^^^^^^^^^^^^^^
+
+warning: `bt-km` (bin "bt-km") generated 2 warnings
+    Finished `release` profile [optimized] target(s) in 5.13s
+     Running `espflash flash --monitor target\xtensa-esp32s3-espidf\release\bt-km`
+[2026-05-20T08:20:59Z INFO ] Serial port: 'COM3'
+[2026-05-20T08:20:59Z INFO ] Connecting...
+Error:   × Failed to open serial port COM3
+  ╰─▶ Error while connecting to device
+
+error: process didn't exit successfully: `espflash flash --monitor target\xtensa-esp32s3-espidf\release\bt-km` (exit code: 1)
