@@ -86,22 +86,32 @@ fn is_mouse_report(data: &[u8]) -> bool {
     payload[0] & 0xe0 == 0
 }
 
-fn classify_hid_input_report(data: &[u8]) -> UsbHidDeviceType {
-    if is_keyboard_report(data) {
-        LAST_INPUT_TYPE.store(UsbHidDeviceType::Keyboard as u8, Ordering::Relaxed);
-        return UsbHidDeviceType::Keyboard;
+fn classify_hid_input_report(
+    hid_dev_handle: esp_idf_sys::hid::hid_host_device_handle_t,
+) -> UsbHidDeviceType {
+    let mut result = UsbHidDeviceType::Unknown;
+    unsafe {
+        let mut dev_params = esp_idf_sys::hid::hid_host_dev_params_t::default();
+        if esp_idf_sys::hid::hid_host_device_get_params(hid_dev_handle, &mut dev_params)
+            == esp_idf_sys::ESP_OK
+        {
+            match dev_params.proto {
+                1 => {
+                    LAST_INPUT_TYPE.store(UsbHidDeviceType::Keyboard as u8, Ordering::Relaxed);
+                    result = UsbHidDeviceType::Keyboard;
+                }
+                2 => {
+                    LAST_INPUT_TYPE.store(UsbHidDeviceType::Mouse as u8, Ordering::Relaxed);
+                    result = UsbHidDeviceType::Mouse;
+                }
+                _ => {
+                    result = UsbHidDeviceType::Unknown;
+                }
+            }
+        }
     }
 
-    if is_mouse_report(data) {
-        LAST_INPUT_TYPE.store(UsbHidDeviceType::Mouse as u8, Ordering::Relaxed);
-        return UsbHidDeviceType::Mouse;
-    }
-
-    if is_ambiguous_button_only(data) {
-        return UsbHidDeviceType::from_u8(LAST_INPUT_TYPE.load(Ordering::Relaxed));
-    }
-
-    UsbHidDeviceType::Unknown
+    result
 }
 
 pub fn start_hid_host_driver_task(tx: Sender<HidDeviceEvent>) {
@@ -111,7 +121,7 @@ pub fn start_hid_host_driver_task(tx: Sender<HidDeviceEvent>) {
             // 将 Sender 包装进 Box 并转换为裸指针，传给 C 回调
             let tx_box = Box::new(tx);
             let tx_pointer = Box::into_raw(tx_box) as *mut c_void;
-            
+
             let hid_host_config = esp_idf_sys::hid::hid_host_driver_config_t {
                 create_background_task: true,
                 task_priority: 5,
@@ -126,7 +136,7 @@ pub fn start_hid_host_driver_task(tx: Sender<HidDeviceEvent>) {
                 return;
             }
             info!("HID Host Driver installed successfully, waiting for devices...");
-            
+
             loop {
                 thread::sleep(Duration::from_secs(1));
             }
@@ -141,7 +151,9 @@ unsafe extern "C" fn hid_host_interface_event_callback(
     event: esp_idf_sys::hid::hid_host_interface_event_t,
     arg: *mut c_void,
 ) {
-    if arg.is_null() { return; }
+    if arg.is_null() {
+        return;
+    }
 
     let tx = &*(arg as *mut Sender<HidDeviceEvent>);
     let mut raw_data = [0u8; 64];
@@ -157,7 +169,7 @@ unsafe extern "C" fn hid_host_interface_event_callback(
         {
             return;
         }
-        let device_type = classify_hid_input_report(&raw_data[..actual_length]);
+        let device_type = classify_hid_input_report(hid_dev_handle);
         info!(
             "USB HID Get raw data len: {}, type: {:?}, data: {:?}",
             actual_length,
@@ -179,7 +191,9 @@ unsafe extern "C" fn hid_host_driver_event_callback(
     event: esp_idf_sys::hid::hid_host_driver_event_t,
     arg: *mut c_void,
 ) {
-    if arg.is_null() { return; }
+    if arg.is_null() {
+        return;
+    }
 
     if event == esp_idf_sys::hid::hid_host_driver_event_t_HID_HOST_DRIVER_EVENT_CONNECTED {
         let dev_config = esp_idf_sys::hid::hid_host_device_config_t {
@@ -187,7 +201,9 @@ unsafe extern "C" fn hid_host_driver_event_callback(
             callback_arg: arg,
         };
 
-        if esp_idf_sys::hid::hid_host_device_open(hid_dev_handle, &dev_config) != esp_idf_sys::ESP_OK {
+        if esp_idf_sys::hid::hid_host_device_open(hid_dev_handle, &dev_config)
+            != esp_idf_sys::ESP_OK
+        {
             error!("Failed to open HID interface");
             return;
         }
