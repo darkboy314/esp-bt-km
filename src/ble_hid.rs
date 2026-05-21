@@ -28,7 +28,6 @@ impl BleHidManager {
         hid.hid_info(0x00, 0x01);
         hid.report_map(report_map);
 
-        // ⭐ 2. 这里获取到的直接就是 Arc<BLEReport>，无需手工包装
         let mouse_report = hid.input_report(1);
         let keyboard_report = hid.input_report(2);
         let hid_service_uuid = hid.hid_service().lock().uuid();

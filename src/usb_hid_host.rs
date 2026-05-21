@@ -14,16 +14,6 @@ pub enum UsbHidDeviceType {
     Mouse = 2,
 }
 
-impl UsbHidDeviceType {
-    fn from_u8(value: u8) -> Self {
-        match value {
-            1 => UsbHidDeviceType::Keyboard,
-            2 => UsbHidDeviceType::Mouse,
-            _ => UsbHidDeviceType::Unknown,
-        }
-    }
-}
-
 // 定义传递给 Rust 蓝牙线程的数据枚举
 pub enum HidDeviceEvent {
     InputReport {
@@ -31,59 +21,6 @@ pub enum HidDeviceEvent {
         data: [u8; 64],
         device_type: UsbHidDeviceType,
     },
-}
-
-fn is_keyboard_report(data: &[u8]) -> bool {
-    let payload = if data.len() >= 9 && data[0] != 0 && data[1] <= 0x07 && data[2] == 0 {
-        &data[1..]
-    } else {
-        data
-    };
-
-    if payload.len() < 8 {
-        return false;
-    }
-
-    if payload[0] > 0x07 || payload[1] != 0 {
-        return false;
-    }
-
-    let mut valid_keycode_found = false;
-    for &b in payload.iter().skip(2).take(6) {
-        if b == 0 {
-            continue;
-        }
-        if !(0x04..=0x65).contains(&b) {
-            return false;
-        }
-        valid_keycode_found = true;
-    }
-
-    valid_keycode_found || payload[0] != 0
-}
-
-fn is_ambiguous_button_only(data: &[u8]) -> bool {
-    let payload = if data.len() >= 9 && data[0] != 0 && data[1] <= 0x07 && data[2] == 0 {
-        &data[1..]
-    } else {
-        data
-    };
-
-    payload.len() >= 4 && payload[0] <= 0x07 && payload.iter().skip(1).all(|&b| b == 0)
-}
-
-fn is_mouse_report(data: &[u8]) -> bool {
-    let payload = if data.len() >= 5 && data[0] != 0 && data[1] & 0xe0 == 0 {
-        &data[1..]
-    } else {
-        data
-    };
-
-    if payload.len() < 4 {
-        return false;
-    }
-
-    payload[0] & 0xe0 == 0
 }
 
 fn classify_hid_input_report(

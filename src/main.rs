@@ -11,15 +11,7 @@ use usb_hid_host::{start_hid_host_driver_task, HidDeviceEvent, UsbHidDeviceType}
 use usb_host::start_usb_host_task;
 
 fn build_ble_mouse_report(data: &[u8]) -> Option<[u8; 4]> {
-    let payload = if data.len() >= 5 && data[0] != 0 && data[1] & 0xe0 == 0 {
-        &data[1..]
-    } else {
-        data
-    };
-
-    if payload.len() < 4 {
-        return None;
-    }
+    let payload = data;
 
     let buttons = payload[0];
     let mut x = payload[1] as i8;
@@ -41,7 +33,9 @@ fn build_ble_mouse_report(data: &[u8]) -> Option<[u8; 4]> {
 }
 
 fn build_ble_keyboard_report(data: &[u8]) -> Option<[u8; 8]> {
-    let payload = if data.len() >= 9 && data[0] != 0 && data[1] <= 0x07 && data[2] == 0 {
+    // 去掉部分键盘的第一位 (report ID)
+    // 将原始数据统一成8位的报文
+    let payload = if data.len() == 9 && data[0] != 0 {
         &data[1..]
     } else {
         data
@@ -51,7 +45,8 @@ fn build_ble_keyboard_report(data: &[u8]) -> Option<[u8; 8]> {
         return None;
     }
 
-    if payload[0] > 0x07 || payload[1] != 0 {
+    // Modifier byte is a bitmask, so any 8-bit value is valid.
+    if payload[1] != 0 {
         return None;
     }
 
@@ -175,7 +170,11 @@ fn main() {
                     }
 
                     match event {
-                        HidDeviceEvent::InputReport { len, data, device_type } => {
+                        HidDeviceEvent::InputReport {
+                            len,
+                            data,
+                            device_type,
+                        } => {
                             let raw = &data[..len];
 
                             match device_type {
