@@ -11,7 +11,7 @@ pub fn start_usb_host_task(usb_ready_tx: Sender<bool>) {
                 ..Default::default()
             };
             
-            // 安装 USB Host 库
+            // Install the USB Host library
             let usb_result = esp_idf_sys::usb_host_install(&host_config);
             let usb_install_ok = usb_result == esp_idf_sys::ESP_OK;
             
@@ -21,7 +21,7 @@ pub fn start_usb_host_task(usb_ready_tx: Sender<bool>) {
                 error!("Failed to install USB Host library with error code: {}", usb_result);
             }
             
-            // 通知主线程安装结果
+            // Notify the main thread of installation result
             let _ = usb_ready_tx.send(usb_install_ok);
 
             if usb_install_ok {

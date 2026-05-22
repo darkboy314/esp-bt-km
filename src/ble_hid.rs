@@ -13,15 +13,15 @@ pub struct BleHidManager {
 
 impl BleHidManager {
     pub fn init(report_map: &'static [u8]) -> Self {
-        // 获取蓝牙单例与服务
+        // Obtain the BLE singleton and services
         let device = BLEDevice::take();
 
-        // 设置设备名
+        // Set device name
         BLEDevice::set_device_name("ESP32-S3 Combo Forwarder").unwrap();
 
         let server = device.get_server();
 
-        // 建立并设定 HID 服务
+        // Create and configure HID service
         let mut hid = BLEHIDDevice::new(server);
         hid.manufacturer("Rust-ESP32");
         hid.pnp(0x02, 0x0345, 0x578a, 0x0100);
@@ -32,13 +32,13 @@ impl BleHidManager {
         let keyboard_report = hid.input_report(2);
         let hid_service_uuid = hid.hid_service().lock().uuid();
 
-        // BLE 安全与配对配置
+        // Configure BLE security and pairing
         let security = device.security();
         security.set_auth(AuthReq::all());
         security.set_io_cap(SecurityIOCap::NoInputNoOutput);
         security.resolve_rpa();
 
-        // 开启广播
+        // Start advertising
         let advertising = device.get_advertising();
         let mut adv_lock = advertising.lock();
         let mut adv_data = BLEAdvertisementData::new();

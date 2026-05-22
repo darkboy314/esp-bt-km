@@ -11,30 +11,38 @@ use usb_hid_host::{start_hid_host_driver_task, HidDeviceEvent, UsbHidDeviceType}
 use usb_host::start_usb_host_task;
 
 fn build_ble_mouse_report(data: &[u8]) -> Option<[u8; 4]> {
-    let payload = data;
+    // Default: first 4 bytes are [buttons, x, y, wheel]
+    let mut buttons = data[0];
+    let mut x = data[1] as i8;
+    let mut y = data[2] as i8;
+    let mut wheel = data.get(3).copied().unwrap_or(0) as i8;
 
-    let buttons = payload[0];
-    let mut x = payload[1] as i8;
-    let mut y = payload[2] as i8;
-    let mut wheel = payload[3] as i8;
+    // Handle some common 8-byte variants safely (avoid panics)
+    if data.len() >= 8 {
+        // Variant A: [buttons, reserved, x_lo, x_hi, y_lo, y_hi, wheel, ...]
+        if data[1] == 0 {
+            let x_le = [data[2], data[3]];
+            let y_le = [data[4], data[5]];
+            x = i16::from_le_bytes(x_le) as i8;
+            y = i16::from_le_bytes(y_le) as i8;
+            wheel = data.get(6).copied().unwrap_or(0) as i8;
+        }
 
-    if payload.len() >= 8 && payload[1] == 0 && payload[2] == 0 && payload[3] != 0 {
-        x = payload[3] as i8;
-        y = payload[4] as i8;
-        wheel = payload[5] as i8;
+        // Variant B: report ID present at byte 0, payload starts at byte 1
+        else if data.len() >= 9 && data[0] != 0 {
+            buttons = data[1];
+            x = data[2] as i8;
+            y = data[3] as i8;
+            wheel = data.get(4).copied().unwrap_or(0) as i8;
+        }
     }
 
-    let mut report = [0u8; 4];
-    report[0] = buttons;
-    report[1] = x as u8;
-    report[2] = y as u8;
-    report[3] = wheel as u8;
-    Some(report)
+    Some([buttons, x as u8, y as u8, wheel as u8])
 }
 
 fn build_ble_keyboard_report(data: &[u8]) -> Option<[u8; 8]> {
-    // 去掉部分键盘的第一位 (report ID)
-    // 将原始数据统一成8位的报文
+    // Strip the first byte for some keyboards (report ID)
+    // Normalize raw data into an 8-byte report
     let payload = if data.len() == 9 && data[0] != 0 {
         &data[1..]
     } else {
@@ -61,9 +69,9 @@ fn build_ble_keyboard_report(data: &[u8]) -> Option<[u8; 8]> {
     Some(report)
 }
 
-// === 键鼠复合 HID Report Map ===
+// === Combo HID Report Map ===
 const COMBO_REPORT_MAP: &[u8] = &[
-    // === 鼠标部分 (Report ID 1) ===
+    // === Mouse section (Report ID 1) ===
     0x05, 0x01, // USAGE_PAGE (Generic Desktop)
     0x09, 0x02, // USAGE (Mouse)
     0xa1, 0x01, // COLLECTION (Application)
@@ -92,7 +100,7 @@ const COMBO_REPORT_MAP: &[u8] = &[
     0x81, 0x06, //     INPUT (Data,Var,Rel)
     0xc0, //   END_COLLECTION
     0xc0, // END_COLLECTION
-    // === 键盘部分 (Report ID 2) ===
+    // === Keyboard section (Report ID 2) ===
     0x05, 0x01, // USAGE_PAGE (Generic Desktop)
     0x09, 0x06, // USAGE (Keyboard)
     0xa1, 0x01, // COLLECTION (Application)
@@ -118,23 +126,62 @@ const COMBO_REPORT_MAP: &[u8] = &[
     0xc0, // END_COLLECTION
 ];
 
+fn drain_all_hid_events(rx: &Receiver<HidDeviceEvent>, first_event: HidDeviceEvent) -> Vec<HidDeviceEvent> {
+    let mut events = Vec::new();
+    events.push(first_event);
+    while let Ok(next_event) = rx.try_recv() {
+        events.push(next_event);
+    }
+    events
+}
+
+fn process_hid_device_event(event: HidDeviceEvent, ble_manager: &BleHidManager) {
+    let HidDeviceEvent::InputReport {
+        len,
+        data,
+        device_type,
+    } = event;
+    let raw = &data[..len];
+    match device_type {
+        UsbHidDeviceType::Mouse => {
+            if let Some(ble_mouse_buf) = build_ble_mouse_report(raw) {
+                ble_manager.send_mouse_report(ble_mouse_buf);
+                info!("Sent BLE mouse report: {:?}", ble_mouse_buf);
+            } else {
+                log::warn!("Failed to build BLE mouse report from USB raw data: {:?}", raw);
+            }
+        }
+        UsbHidDeviceType::Keyboard => {
+            if let Some(ble_kb_buf) = build_ble_keyboard_report(raw) {
+                ble_manager.send_keyboard_report(ble_kb_buf);
+                info!("Sent BLE keyboard report: {:?}", ble_kb_buf);
+            } else {
+                log::warn!("Failed to build BLE keyboard report from USB raw data: {:?}", raw);
+            }
+        }
+        UsbHidDeviceType::Unknown => {
+            log::warn!("Unknown USB HID report (len={}): {:?}", len, raw);
+        }
+    }
+}
+
 fn main() {
-    // 1. 绑定 ESP-IDF 底层补丁与基础初始化
+    // 1. Link ESP-IDF patches and initialize core
     esp_idf_sys::link_patches();
     esp_idf_svc::log::EspLogger::initialize_default();
     let _sysloop = esp_idf_svc::eventloop::EspSystemEventLoop::take().unwrap();
 
-    // 2. 初始化蓝牙管理器
+    // 2. Initialize BLE manager
     let ble_manager = BleHidManager::init(COMBO_REPORT_MAP);
 
-    // 3. 创建 Rust 线程间数据同步通道 (MPSC)
+    // 3. Create Rust inter-thread sync channel (MPSC)
     let (tx, rx): (Sender<HidDeviceEvent>, Receiver<HidDeviceEvent>) = channel();
     let (usb_ready_tx, usb_ready_rx) = channel();
 
-    // 4. 启动 USB Host 基础服务线程
+    // 4. Start USB Host base service thread
     start_usb_host_task(usb_ready_tx);
 
-    // 等待 USB Host 底层安装完成后，再拉起 HID Host 驱动
+    // Wait for USB Host installation to complete before launching HID Host driver
     info!("Waiting for USB Host to be ready...");
     let usb_ok = usb_ready_rx
         .recv_timeout(Duration::from_secs(3))
@@ -144,10 +191,10 @@ fn main() {
         return;
     }
 
-    // 5. 启动 USB HID 驱动处理线程（负责捕获键鼠并往 tx 写数据）
+    // 5. Start USB HID driver task (captures keyboard and mouse data and sends it to tx)
     start_hid_host_driver_task(tx);
 
-    // ==================== 🔄 6. 核心数据转发主循环 ====================
+    // ==================== 🔄 6. Main data forwarding loop ====================
     let mut last_conn_count = 0;
 
     loop {
@@ -161,54 +208,21 @@ fn main() {
             last_conn_count = current_conn_count;
         }
 
-        // 检查是否有蓝牙中央设备（电脑）连接
-        if current_conn_count > 0 {
-            match rx.recv_timeout(Duration::from_millis(10)) {
-                Ok(mut event) => {
-                    while let Ok(next_event) = rx.try_recv() {
-                        event = next_event;
-                    }
-
-                    match event {
-                        HidDeviceEvent::InputReport {
-                            len,
-                            data,
-                            device_type,
-                        } => {
-                            let raw = &data[..len];
-
-                            match device_type {
-                                UsbHidDeviceType::Mouse => {
-                                    if let Some(ble_mouse_buf) = build_ble_mouse_report(raw) {
-                                        ble_manager.send_mouse_report(ble_mouse_buf);
-                                        log::info!("Sent BLE mouse report: {:?}", ble_mouse_buf);
-                                    } else {
-                                        log::warn!("Failed to build BLE mouse report from USB raw data: {:?}", raw);
-                                    }
-                                }
-                                UsbHidDeviceType::Keyboard => {
-                                    if let Some(ble_kb_buf) = build_ble_keyboard_report(raw) {
-                                        ble_manager.send_keyboard_report(ble_kb_buf);
-                                        log::info!("Sent BLE keyboard report: {:?}", ble_kb_buf);
-                                    } else {
-                                        log::warn!("Failed to build BLE keyboard report from USB raw data: {:?}", raw);
-                                    }
-                                }
-                                UsbHidDeviceType::Unknown => {
-                                    log::warn!("Unknown USB HID report (len={}): {:?}", len, raw);
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(_) => {
-                    thread::sleep(Duration::from_millis(1));
-                }
-            }
-        } else {
-            // 未连接时降低 CPU 消耗并清空缓存队列
+        if current_conn_count == 0 {
+            // Reduce CPU usage and clear queued data when not connected
             thread::sleep(Duration::from_millis(50));
             while rx.try_recv().is_ok() {}
+            continue;
+        }
+
+        match rx.recv_timeout(Duration::from_millis(2)) {
+            Ok(event) => {
+                let events = drain_all_hid_events(&rx, event);
+                for event in events {
+                    process_hid_device_event(event, &ble_manager);
+                }
+            }
+            Err(_) => thread::sleep(Duration::from_millis(1)),
         }
     }
 }

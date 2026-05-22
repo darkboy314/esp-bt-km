@@ -14,7 +14,7 @@ pub enum UsbHidDeviceType {
     Mouse = 2,
 }
 
-// 定义传递给 Rust 蓝牙线程的数据枚举
+// Define the enum used for passing data to the Rust BLE thread
 pub enum HidDeviceEvent {
     InputReport {
         len: usize,
@@ -55,7 +55,7 @@ pub fn start_hid_host_driver_task(tx: Sender<HidDeviceEvent>) {
     thread::spawn(move || {
         info!("Starting USB HID Host Driver Task...");
         unsafe {
-            // 将 Sender 包装进 Box 并转换为裸指针，传给 C 回调
+            // Box the Sender and convert it to a raw pointer for the C callback
             let tx_box = Box::new(tx);
             let tx_pointer = Box::into_raw(tx_box) as *mut c_void;
 
@@ -81,7 +81,7 @@ pub fn start_hid_host_driver_task(tx: Sender<HidDeviceEvent>) {
     });
 }
 
-// ==================== 🔌 ESP-IDF HID Host 底层 C 语言回调函数 ====================
+// ESP-IDF HID Host native C callback functions
 
 unsafe extern "C" fn hid_host_interface_event_callback(
     hid_dev_handle: esp_idf_sys::hid::hid_host_device_handle_t,
@@ -114,7 +114,7 @@ unsafe extern "C" fn hid_host_interface_event_callback(
             &raw_data[..actual_length]
         );
 
-        // 直接把原始数据丢给主线程，让主线程根据数据特征去解析
+        // Pass raw data directly to the main thread for parsing based on data characteristics
         let _ = tx.send(HidDeviceEvent::InputReport {
             len: actual_length,
             data: raw_data,
